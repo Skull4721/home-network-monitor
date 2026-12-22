@@ -1,4 +1,10 @@
 # Home Network Monitor
+## Screenshots
+
+## Screenshots
+
+![Dashboard](screenshots/Network_Monitor_Dashboard.png)
+![Outages and devices](screenshots/Outages.png)
 
 Watches my apartment's internet around the clock. It logs every outage, tracks connection speed, spots new devices on the Wi-Fi, and sends alerts to my phone.
 
