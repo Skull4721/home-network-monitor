@@ -3,9 +3,6 @@
 
 ## Screenshots
 
-![Dashboard](screenshots/Network_Monitor_Dashboard.png)
-![Outages and devices](screenshots/Outages.png)
-
 Watches my apartment's internet around the clock. It logs every outage, tracks connection speed, spots new devices on the Wi-Fi, and sends alerts to my phone.
 
 Built from real IT support experience: at a veterinary emergency hospital I handled network drops, printer failures, and workstation issues. This tool does the watching for me.
