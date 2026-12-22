@@ -1,15 +1,13 @@
 # Home Network Monitor
 
-Watches my apartment's internet around the clock. It logs every outage, tracks connection speed, spots new devices on the Wi-Fi, and sends alerts to my phone.
-
-Built from real IT support experience: at a veterinary emergency hospital I handled network drops, printer failures, and workstation issues. This tool does the watching for me.
+A home network monitoring tool that records connection outages and response times, detects new devices, and sends notifications through ntfy. It uses SQLite for storage and Streamlit for the dashboard.
 
 ## What it does
 
 - **Internet check every minute:** up or down, plus response time in milliseconds
-- **Finds the cause:** if the internet is down but the router answers, the problem is the provider; if the router doesn't answer, restart the router
+- **Connectivity diagnostics:** checks the router separately from internet targets to help distinguish local connectivity issues from upstream failures
 - **DNS check:** catches the "connected but nothing loads" problem
-- **Outage log:** start time, end time, and length of every outage, which is proof when calling the internet provider
+- **Outage log:** start time, end time, and length of every outage, for troubleshooting and reporting to the internet provider
 - **Device scan:** lists everything on the Wi-Fi and alerts on devices it hasn't seen before
 - **Phone alerts** through [ntfy](https://ntfy.sh) (free, no account): internet down, back up, new device
 - **Dashboard:** uptime %, outages, response time chart, and a device list you can name
