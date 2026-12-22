@@ -1,4 +1,13 @@
 __pycache__/
+*.py[cod]
 .pytest_cache/
+.ruff_cache/
+.coverage*
+.venv/
 .vscode/
-network.db
+.env
+*.db
+*.db-*
+*.db.*
+*.sqlite*
+.streamlit/secrets.toml

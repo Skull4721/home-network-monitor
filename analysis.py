@@ -1,53 +1,49 @@
-"""Turns raw check results into answers: uptime %, outages, and when to
-send an alert. No network or database code here, so it's easy to test.
-"""
+"""Connectivity transitions and sample-based availability."""
 
-from datetime import datetime
+from datetime import UTC, datetime
+
+
+def parse_time(value):
+    stamp = datetime.fromisoformat(value)
+    return stamp.astimezone(UTC)
 
 
 def uptime_percent(results):
-    """results: list of True/False (internet up). Returns 0-100."""
-    if not results:
-        return 100.0
-    return round(100 * sum(1 for r in results if r) / len(results), 2)
+    return round(100 * sum(bool(value) for value in results) / len(results), 2) if results else None
 
 
-def find_outages(rows):
-    """rows: list of (time_string, up) in time order.
+def find_outages(rows, max_gap=None, stale=False):
+    """Keep interrupted measurements separate from observed recoveries.
 
-    Returns a list of (start, end, minutes). end is None if the outage is
-    still going.
+    A missing end with a numeric duration denotes a gap after the last down sample.
+    Only a current outage has both end and duration unset.
     """
     outages = []
-    start = None
+    start = previous = None
     for when, up in rows:
+        if start and max_gap and (parse_time(when) - parse_time(previous)).total_seconds() > max_gap:
+            outages.append((start, None, minutes(start, previous)))
+            start = None
         if not up and start is None:
             start = when
-        elif up and start is not None:
-            minutes = (datetime.fromisoformat(when)
-                       - datetime.fromisoformat(start)).total_seconds() / 60
-            outages.append((start, when, round(minutes, 1)))
+        elif up and start:
+            outages.append((start, when, minutes(start, when)))
             start = None
-    if start is not None:
-        outages.append((start, None, None))
+        previous = when
+    if start:
+        outages.append((start, None, minutes(start, previous) if stale else None))
     return outages
 
 
-def status_alert(was_up, is_up, down_since=None, now=None):
-    """Decide whether to send an alert when the internet status changes.
+def minutes(start, end):
+    return round(max(0, (parse_time(end) - parse_time(start)).total_seconds()) / 60, 1)
 
-    Returns a message, or None if nothing changed.
-    """
-    if was_up is None or was_up == is_up:
+
+def status_alert(was_up, is_up, down_since=None, now=None):
+    if was_up is None and is_up or was_up == is_up:
         return None
     if not is_up:
-        return "🔴 Internet is DOWN."
+        return "Internet checks failed."
     if down_since and now:
-        minutes = (datetime.fromisoformat(now)
-                   - datetime.fromisoformat(down_since)).total_seconds() / 60
-        return f"🟢 Internet is back up after {round(minutes)} min."
-    return "🟢 Internet is back up."
-
-
-def new_device_alert(ip, mac):
-    return f"🆕 New device on your Wi-Fi: {ip} ({mac})"
+        return f"Internet reachable again after {minutes(down_since, now):g} min."
+    return "Internet reachable again."

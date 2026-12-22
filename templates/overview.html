@@ -1,0 +1,38 @@
+{% extends 'base.html' %}
+{% macro stamp(value) %}{{ value[:16].replace('T',' ') }}{% endmacro %}
+{% block content %}
+<nav aria-label="Time range">{% for n,label in [(1,"1 hour"),(24,"24 hours"),(168,"7 days")] %}
+<a href="/?hours={{ n }}" {% if n==hours %}aria-current="page"{% endif %}>{{ label }}</a>{% endfor %}
+<a class="refresh" href="/?hours={{ hours }}">Refresh</a></nav>
+{% if not latest %}<p class="banner warn">No measurements in this period.</p>
+{% elif stale %}<p class="banner warn">Status unknown · Measurements have stopped</p>
+{% elif not latest.internet_up %}<p class="banner bad">Both connectivity checks failed · Router {{ 'unverified' if latest.router_up is none else ('reachable' if latest.router_up else 'did not respond') }}</p>
+{% elif latest.dns_up==0 %}<p class="banner warn">Internet reachable · DNS lookup failed</p>
+{% else %}<p class="banner good">Internet reachable · DNS {{ 'resolved' if latest.dns_up else 'unverified' }} · Router {{ 'unverified' if latest.router_up is none else ('reachable' if latest.router_up else 'did not respond') }}</p>{% endif %}
+{% if latest %}<p>Last measurement {{ stamp(latest.time) }} UTC</p>{% endif %}
+<div class="metrics"><section>Sample uptime<b>{{ '%.2f%%'|format(uptime) if uptime is not none else '—' }}</b></section>
+<section>Outages<b>{{ outages|length }}</b></section>
+<section>Mean latency<b>{{ average|string + ' ms' if average is not none else '—' }}</b></section></div>
+<section><header><h2>Response time</h2><span>{{ measurements }} samples · {{ pending }} pending alerts</span></header>
+{% if lines %}
+<svg role="img" aria-label="Response time in milliseconds, peak {{ peak }}" viewBox="0 0 1000 120" preserveAspectRatio="none">
+<path d="M0 10H1000 M0 60H1000 M0 110H1000" stroke="#324457"/>
+{% for points in lines %}<polyline points="{{ points }}" stroke="#62c7ff" fill="none" stroke-width="2.25" stroke-linecap="round" vector-effect="non-scaling-stroke"/>{% endfor %}</svg>
+<header><span>{{ stamp(since) }}</span><span>Peak {{ peak }} ms</span><span>{{ stamp(until) }} UTC</span></header>
+{% else %}<p>No latency measurements.</p>{% endif %}</section>
+<section><h2>Outages</h2>
+{% if outages %}<table><thead><tr><th>First observed (UTC)</th><th>Recovery (UTC)</th><th>Minutes</th></tr></thead>
+<tbody>{% for start,end,duration in outages|reverse %}<tr><td>{{ '≤ ' if clipped and start==since else '' }}{{ stamp(start) }}</td>
+<td>{{ stamp(end) if end else ('Ongoing' if duration is none else 'Unknown · gap') }}</td><td>{{ duration if duration is not none else '—' }}</td></tr>{% endfor %}</tbody></table>
+<p>Durations cover observed intervals in the selected window. Gaps end the observation.</p>
+{% else %}<p>No outages recorded in this window.</p>{% endif %}</section>
+<section><header><h2>Local devices</h2><span>{{ 'Last check ' + stamp(last_scan) + ' UTC' if last_scan else 'No successful inventory yet' }}</span></header>
+<p>Up to 250 recent neighbor entries, including previously observed devices. Times reflect observations on this computer.</p>
+{% if devices %}<table><thead><tr><th>Name</th><th>IPv4</th><th>MAC</th><th>Last seen (UTC)</th></tr></thead>
+<tbody>{% for d in devices %}<tr><td>{{ d.name or "Unnamed" }}</td><td>{{ d.ip }}</td><td>{{ d.mac }}</td><td>{{ stamp(d.last_seen) }}</td></tr>{% endfor %}</tbody></table>
+<details><summary>Name a device</summary><form method="post" action="/rename">
+<input type="hidden" name="csrf" value="{{ session.csrf }}"><input type="hidden" name="hours" value="{{ hours }}">
+<select name="mac" aria-label="Device">{% for d in devices %}<option value="{{ d.mac }}">{{ d.ip }} · {{ d.mac }}</option>{% endfor %}</select>
+<input name="name" aria-label="Name" required maxlength="64"><button>Save name</button></form></details>
+{% endif %}</section>
+{% endblock %}

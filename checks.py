@@ -1,62 +1,65 @@
-"""Network checks: is the internet up, is the router up, is DNS working,
-and which devices are on the network.
+"""Bounded connectivity probes and passive observation of local IPv4 neighbours."""
 
-Works on Windows, Mac, and Linux. The parts that read command output are
-separate functions so they can be tested without a network.
-"""
-
+import ipaddress
+import math
+import os
 import platform
 import re
 import socket
 import subprocess
+import sys
 import time
-from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
-IS_WINDOWS = platform.system() == "Windows"
+import config
 
-# Keeps Windows from flashing a console window for every ping.
+SYSTEM = platform.system()
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
-# ---------- Ping ----------
+def _command(name, *args, timeout=5):
+    # Avoid resolving programs in writable working directories.
+    if SYSTEM == "Windows":
+        command = Path(os.environ["SYSTEMROOT"]) / "System32" / (name + ".exe")
+    else:
+        candidates = (Path(folder) / name for folder in ("/usr/sbin", "/sbin", "/usr/bin", "/bin"))
+        command = next((item for item in candidates if item.is_file()), None)
+        if command is None:
+            raise FileNotFoundError(name)
+    return subprocess.run(
+        [str(command), *args],
+        capture_output=True,
+        timeout=timeout,
+        text=True,
+        errors="replace",
+        creationflags=NO_WINDOW,
+        env={**os.environ, "LC_ALL": "C"},
+    )
+
 
 def parse_ping(output):
-    """Read ping's output. Returns (reachable, milliseconds or None).
-
-    Windows says 'time=12ms' or 'time<1ms'; Mac/Linux say 'time=12.3 ms'.
-    A reply line always includes 'TTL', which 'unreachable' messages don't.
-    """
-    text = output.lower()
-    if "ttl=" not in text:
-        return False, None
-    match = re.search(r"time[=<]\s*([\d.]+)", text)
-    ms = float(match.group(1)) if match else None
-    return True, ms
+    for line in output.splitlines():
+        if re.search(r"\bttl\s*=\s*\d+\b", line, re.IGNORECASE):
+            match = re.search(r"\btime\s*[=<]\s*(\d+(?:[.,]\d+)?)\s*ms\b", line, re.IGNORECASE)
+            return True, float(match[1].replace(",", ".")) if match else None
+    return False, None
 
 
 def ping(host, timeout_ms=1000):
-    """Ping a host once. Returns (reachable, milliseconds or None)."""
-    if IS_WINDOWS:
-        command = ["ping", "-n", "1", "-w", str(timeout_ms), host]
+    target = str(ipaddress.IPv4Address(host))
+    if SYSTEM == "Windows":
+        args = ["-n", "1", "-w", str(timeout_ms)]
     else:
-        command = ["ping", "-c", "1", "-W", str(max(1, timeout_ms // 1000)), host]
+        wait = timeout_ms if SYSTEM == "Darwin" else max(1, math.ceil(timeout_ms / 1000))
+        args = ["-n", "-c", "1", "-W", str(wait)]
     try:
-        result = subprocess.run(command, capture_output=True, text=True,
-                                timeout=timeout_ms / 1000 + 2,
-                                creationflags=NO_WINDOW)
-    except (subprocess.TimeoutExpired, FileNotFoundError):
-        return False, None
-    return parse_ping(result.stdout)
+        result = _command("ping", *args, target, timeout=timeout_ms / 1000 + 2)
+    except (subprocess.TimeoutExpired, OSError):
+        return None, None
+    return parse_ping(result.stdout) if result.returncode in (0, 1, 2) else (None, None)
 
-
-# ---------- Internet and DNS ----------
 
 def internet_check(hosts=("1.1.1.1", "8.8.8.8"), port=53, timeout=3):
-    """Is the internet up? Tries to connect to Cloudflare's and Google's
-    DNS servers. Returns (up, milliseconds or None).
-
-    Connecting (instead of pinging) works even where ping is blocked.
-    """
     for host in hosts:
         start = time.perf_counter()
         try:
@@ -68,62 +71,111 @@ def internet_check(hosts=("1.1.1.1", "8.8.8.8"), port=53, timeout=3):
 
 
 def dns_check(name="www.google.com"):
-    """Can we turn a website name into an address? If the internet is up
-    but this fails, sites won't load even though the connection works."""
+    # The system resolver has no portable per-call timeout. Isolate it in a short-lived process.
     try:
-        socket.gethostbyname(name)
-        return True
-    except OSError:
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                "-c",
+                "import socket,sys; socket.gethostbyname(sys.argv[1])",
+                name,
+            ],
+            timeout=4,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=NO_WINDOW,
+        )
+        return result.returncode == 0
+    except subprocess.TimeoutExpired:
         return False
+    except OSError:
+        return None
 
 
-# ---------- Devices ----------
+def default_routers(system, output):
+    """Read default gateways from the local routing table, in metric order."""
+    routes = []
+    for line in output.splitlines():
+        fields = line.split()
+        if system == "Windows" and len(fields) == 5 and fields[:2] == ["0.0.0.0", "0.0.0.0"]:
+            if fields[4].isascii() and fields[4].isdigit():
+                routes.append((int(fields[4]), fields[2]))
+        elif system == "Linux" and fields[:2] == ["default", "via"] and len(fields) > 2:
+            if "linkdown" in fields or "dead" in fields:
+                continue
+            metric = re.search(r"\bmetric\s+([0-9]+)\b", line)
+            routes.append((int(metric[1]) if metric else 0, fields[2]))
+        elif system == "Darwin" and len(fields) == 2 and fields[0] == "gateway:":
+            routes.append((0, fields[1]))
+    return [ip for _, ip in sorted(routes, key=lambda row: row[0])]
 
-MAC = r"([0-9a-f]{2}[:-]){5}[0-9a-f]{2}"
-IP = r"\d{1,3}(?:\.\d{1,3}){3}"
+
+def router_address():
+    """Use a local override or a private default gateway. Never guess an address."""
+    if config.ROUTER_IP:
+        return config.ROUTER_IP
+    command = {
+        "Windows": ("route", "print", "-4"),
+        "Linux": ("ip", "-4", "route", "show", "default"),
+        "Darwin": ("route", "-n", "get", "-inet", "default"),
+    }.get(SYSTEM)
+    if command:
+        try:
+            result = _command(*command)
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        if result.returncode == 0:
+            for address in default_routers(SYSTEM, result.stdout):
+                try:
+                    config.network(address, config.LAN_CIDR)
+                except ValueError:
+                    continue
+                return address
+    return None
 
 
-def normalize_mac(mac):
-    """'A0-B1-C2-D3-E4-F5' and 'a0:b1:c2:d3:e4:f5' -> 'a0:b1:c2:d3:e4:f5'"""
-    return mac.lower().replace("-", ":")
-
-
-def parse_arp(output):
-    """Read 'arp -a' output from Windows, Mac, or Linux.
-
-    Returns a list of (ip, mac). Skips broadcast and multicast entries,
-    which aren't real devices.
-    """
-    devices = []
+def parse_arp(output, lan):
+    """Handle arp and ip-neighbour records, including unpadded macOS addresses."""
+    devices = {}
     for line in output.lower().splitlines():
-        ip = re.search(IP, line)
-        mac = re.search(MAC, line)
-        if not ip or not mac:
+        addr = re.search(r"(?<![\d.])\d{1,3}(?:\.\d{1,3}){3}(?![\d.])", line)
+        if not addr or re.search(r"\b(failed|incomplete|stale)\b", line):
             continue
-        ip, mac = ip.group(0), normalize_mac(mac.group(0))
-        if mac == "ff:ff:ff:ff:ff:ff" or mac.startswith("01:00:5e"):
+        mac = re.search(
+            r"(?<![\w:-])(?:[0-9a-f]{1,2}[:-]){5}[0-9a-f]{1,2}(?![\w:-])",
+            line[addr.end() :],
+        )
+        if not mac:
             continue
-        if ip.endswith(".255") or ip.startswith(("224.", "239.")):
+        try:
+            ip = ipaddress.IPv4Address(addr[0])
+        except ValueError:
             continue
-        devices.append((ip, mac))
-    return devices
+        if ip not in lan or ip in (lan.network_address, lan.broadcast_address):
+            continue
+        octets = bytes(int(x, 16) for x in re.split("[:-]", mac[0]))
+        if octets[0] & 1 or not any(octets):
+            continue
+        devices[octets.hex(":")] = str(ip)
+    return [(ip, mac) for mac, ip in devices.items()]
 
 
-def sweep(subnet_prefix, workers=64):
-    """Ping every address 1-254 on the network at the
-    same time, so devices show up in the ARP table. Takes a few seconds."""
-    hosts = [f"{subnet_prefix}{n}" for n in range(1, 255)]
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        list(pool.map(lambda h: ping(h, timeout_ms=500), hosts))
-
-
-def get_devices(subnet_prefix=None):
-    """List devices on the network. Sweeps first if a subnet is given."""
-    if subnet_prefix:
-        sweep(subnet_prefix)
-    try:
-        result = subprocess.run(["arp", "-a"], capture_output=True, text=True,
-                                timeout=10, creationflags=NO_WINDOW)
-    except (subprocess.TimeoutExpired, FileNotFoundError):
-        return []
-    return parse_arp(result.stdout)
+def get_devices():
+    """Distinguish an unavailable neighbour table from a successful empty read."""
+    address = router_address()
+    if not address:
+        return None
+    lan = config.network(address, config.LAN_CIDR)
+    if SYSTEM == "Linux":
+        try:
+            result = _command("ip", "-4", "neigh", "show")
+        except FileNotFoundError:
+            pass
+        else:
+            if result.returncode == 0:
+                return parse_arp(result.stdout, lan)
+    result = _command("arp", "-a" if SYSTEM == "Windows" else "-an")
+    if result.returncode:
+        raise OSError("Neighbour table unavailable")
+    return parse_arp(result.stdout, lan)

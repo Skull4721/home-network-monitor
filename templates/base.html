@@ -1,0 +1,7 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Home Network Monitor</title><link rel="stylesheet" href="/static/dashboard.css"></head>
+<body><main><header><h1>Home Network Monitor</h1>
+{% if session.authenticated %}
+<form action="/logout" method="post"><input type="hidden" name="csrf" value="{{ session.csrf }}"><button>Sign out</button></form>
+{% endif %}</header>{% block content %}{% endblock %}</main></body></html>

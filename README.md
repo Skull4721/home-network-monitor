@@ -1,64 +1,21 @@
 # Home Network Monitor
 
-A home network monitoring tool that records connection outages and response times, detects new devices, and sends notifications through ntfy. It uses SQLite for storage and Streamlit for the dashboard.
+When a site stops loading, it helps to know whether the router answered, a public address was reachable, and DNS could resolve a name. This Python monitor records those results separately in SQLite. A password-protected dashboard on the same computer shows the last hour, day, or week.
 
-## What it does
+![Daily connection history with two interruptions and a latency chart](screenshots/Network_Monitor_Dashboard.png)
 
-- **Internet check every minute:** up or down, plus response time in milliseconds
-- **Connectivity diagnostics:** checks the router separately from internet targets to help distinguish local connectivity issues from upstream failures
-- **DNS check:** catches the "connected but nothing loads" problem
-- **Outage log:** start time, end time, and length of every outage, for troubleshooting and reporting to the internet provider
-- **Device scan:** lists everything on the Wi-Fi and alerts on devices it hasn't seen before
-- **Phone alerts** through [ntfy](https://ntfy.sh) (free, no account): internet down, back up, new device
-- **Dashboard:** uptime %, outages, response time chart, and a device list you can name
+## Reading the history
 
-## How to run it
+The monitor checks once a minute by default. It reads the private IPv4 gateway from the local routing table unless a local setting overrides it. Without a private gateway, internet and DNS checks continue and the router status stays unverified. It times a TCP connection to a public DNS server and tries a second server if the first fails. That measurement is connection latency in milliseconds. A network that blocks outbound DNS traffic can fail both checks even when other services work.
 
-Requires Python 3.
+Uptime is the percentage of successful samples. Missing samples leave gaps in the chart. An interruption that spans a gap has an unknown recovery time, and old data is marked as stale.
 
-1. Install what's needed:
-   ```
-   py -m pip install -r requirements.txt
-   ```
-2. Open `config.py` and set `ROUTER_IP`. On Windows, run `ipconfig` and use the "Default Gateway" address.
-3. Start the monitor and leave it running:
-   ```
-   py monitor.py
-   ```
-4. In a second terminal, open the dashboard:
-   ```
-   py -m streamlit run dashboard.py
-   ```
+![Outage history showing the start, recovery time, and duration of two interruptions](screenshots/Outages.png)
 
-**Phone alerts (optional):** install the ntfy app, subscribe to a hard-to-guess topic name, and put that name in `config.py` as `NTFY_TOPIC`.
+## Devices and notifications
 
-## How it's built
+The device list comes from the computer’s IPv4 neighbor table. It can miss devices that haven’t communicated with the computer, and a device with a rotating MAC address may appear more than once. The first populated list establishes a baseline.
 
-| File | What it does |
-| --- | --- |
-| `checks.py` | Internet, router, and DNS checks; device scan (Windows, Mac, Linux) |
-| `analysis.py` | Uptime %, outage detection, alert decisions |
-| `storage.py` | Saves results to a SQLite database |
-| `alerts.py` | Push notifications through ntfy |
-| `monitor.py` | Runs the checks on a schedule |
-| `dashboard.py` | Streamlit dashboard |
-| `test_network.py` | Automated tests using sample command output |
+Optional ntfy alerts report connection changes, DNS failures and recoveries, and counts of newly observed devices. Names, IP addresses and MAC addresses stay in the local database. Failed deliveries are queued for up to a day, with room for 256 events.
 
-Tech: Python, SQLite, Streamlit, pandas, pytest. Checks run in parallel threads for the device scan.
-
-Run the tests:
-
-```
-py -m pip install pytest
-py -m pytest
-```
-
-## Roadmap
-
-- [x] Internet, router, and DNS monitoring with outage log
-- [x] Device scan with new-device alerts
-- [x] Dashboard and phone alerts
-- [ ] Daily speed test (download and upload)
-- [ ] Run 24/7 on a Raspberry Pi
-- [ ] Temperature and humidity sensor
-- [ ] Water leak sensor under the sink
+Both screenshots use simulated connection history.

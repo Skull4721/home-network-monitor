@@ -1,31 +1,53 @@
-"""Sends push notifications to your phone with ntfy.sh.
+"""Send minimal event descriptions to a fixed HTTPS endpoint."""
 
-ntfy is a free notification service with no account needed:
-1. Install the ntfy app on your phone (App Store or Google Play).
-2. Subscribe to a topic name only you know, like 'skull-home-net-8241'.
-3. Put that same name in config.py as NTFY_TOPIC.
-
-Anyone who knows your topic name can see your alerts, so make it hard
-to guess.
-"""
-
+import hashlib
+import http.client
+import json
+import logging
+import re
+import urllib.error
 import urllib.request
 
+import config
 
-def send(message, topic, title="Home Network"):
-    """Send a push notification. Returns True if it went through."""
-    if not topic:
-        print(f"[alert] {message}")
+
+def channel():
+    return hashlib.sha256(config.NTFY_TOPIC.encode()).hexdigest() if config.NTFY_TOPIC else None
+
+
+class DirectOnly(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+def send(message, topic, token=""):
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", topic) or (
+        token and not re.fullmatch(r"[!-~]{1,256}", token)
+    ):
         return False
-    request = urllib.request.Request(
-        f"https://ntfy.sh/{topic}",
-        data=message.encode("utf-8"),
-        headers={"Title": title},
+    req = urllib.request.Request(
+        "https://ntfy.sh/" + topic,
+        data=message.encode(),
+        headers={"Title": "Home Network", "Content-Type": "text/plain; charset=utf-8"},
     )
+    if token:
+        req.add_unredirected_header("Authorization", "Bearer " + token)
     try:
-        urllib.request.urlopen(request, timeout=10)
-        print(f"[alert sent] {message}")
-        return True
-    except OSError as error:
-        print(f"[alert failed: {error}] {message}")
+        with urllib.request.build_opener(DirectOnly()).open(req, timeout=5) as response:
+            raw = response.read(8193)
+            if response.status != 200 or len(raw) > 8192:
+                return False
+            body = json.loads(raw)
+            return (
+                isinstance(body, dict)
+                and body.get("topic") == topic
+                and body.get("event") == "message"
+                and bool(body.get("id"))
+            )
+    except urllib.error.HTTPError as exc:
+        exc.close()
+        logging.warning("Notification service returned HTTP %d", exc.code)
+        return False
+    except (OSError, http.client.HTTPException, ValueError, RecursionError):
+        logging.warning("Notification delivery failed. Retaining event.")
         return False

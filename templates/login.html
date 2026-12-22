@@ -1,0 +1,7 @@
+{% extends 'base.html' %}{% block content %}
+<section><h2>Local access</h2>
+<form method="post"><input type="hidden" name="csrf" value="{{ session.csrf }}">
+<label>Session password <input name="passcode" type="password" autocomplete="current-password" required></label>
+<button>Sign in</button></form>
+<p>{{ 'Invalid password.' if failed else 'The password appears in the dashboard terminal at startup.' }}</p></section>
+{% endblock %}
